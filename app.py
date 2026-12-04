@@ -104,6 +104,16 @@ def load_us_drivers(target_date: str, is_live: bool, _us_data, reload_token: int
         print(f"Error loading US drivers: {e}")
         return {'sentences': [], 'tags': [], 'articles': []}
 
+@st.cache_data(ttl=21600) # 공식 기관 일정 캘린더 캐시 (6시간 단위 갱신)
+def load_upcoming_events(market: str, reload_token: int = 0):
+    try:
+        events = calendar_data.get_upcoming_events(market)
+        source_summary = calendar_data.get_calendar_source_summary(market)
+        return events, source_summary
+    except Exception as e:
+        print(f"Error loading upcoming events ({market}): {e}")
+        return [], ""
+
 
 def render_market_drivers_section(drivers: dict, source_name: str, target_date: str = ""):
     """
@@ -244,11 +254,13 @@ with st.sidebar:
     with col_btn1:
         if st.button("🔄 Update", use_container_width=True, help="캐시를 초기화하고 최신 시황 및 뉴스를 새로 수집합니다."):
             st.session_state['reload_token'] = st.session_state.get('reload_token', 0) + 1
+            calendar_data.clear_calendar_cache()
             st.cache_data.clear()
             st.rerun()
     with col_btn2:
         if st.button("🔍 조회", type="primary", use_container_width=True, help="선택한 시장으로 브리핑 및 마켓 드라이버를 새로고침합니다."):
             st.session_state['reload_token'] = st.session_state.get('reload_token', 0) + 1
+            calendar_data.clear_calendar_cache()
             st.cache_data.clear()
             st.rerun()
 
@@ -299,7 +311,7 @@ if "KRX" in market_choice or "한국" in market_choice:
     reload_tok = st.session_state.get('reload_token', 0)
     krx_drivers = load_krx_drivers(data.get('date', ''), m_status['is_live'], data, reload_tok)
     briefing = summary_engine.generate_krx_briefing(data, is_live=m_status['is_live'], time_str=m_status['time_str'], market_drivers=krx_drivers)
-    events = calendar_data.get_upcoming_events('KRX')
+    events, cal_source_summary = load_upcoming_events('KRX', reload_tok)
 
     # 타이틀 헤더 (장중 vs 마감 동적 텍스트 적용)
     kp_ratio = data.get('kospi', {}).get('ratio', 0.0)
@@ -656,6 +668,7 @@ if "KRX" in market_choice or "한국" in market_choice:
         st.markdown("<div style='color: #94a3b8; font-size: 0.88rem; margin-bottom: 12px;'>향후 증시 방향성을 결정지을 핵심 이벤트 캘린더입니다.</div>", unsafe_allow_html=True)
         
         for ev in events:
+            src_badge = f" <span style='color: #64748b; font-size: 0.78rem;'>[{ev['source']}]</span>" if ev.get('source') else ""
             st.markdown(f"""
             <div class='event-card'>
                 <div>
@@ -663,11 +676,13 @@ if "KRX" in market_choice or "한국" in market_choice:
                         {ev['title']}
                         <span class='{"badge-high" if ev["impact"] == "High" else "badge-med"}'>{ev['impact']}</span>
                     </div>
-                    <div class='event-desc'>🗓️ {ev['date']} &nbsp;|&nbsp; {ev['desc']}</div>
+                    <div class='event-desc'>🗓️ {ev['date']}{src_badge} &nbsp;|&nbsp; {ev['desc']}</div>
                 </div>
                 <div class='event-dday {ev["color_cls"]}'>{ev['dday']}</div>
             </div>
             """, unsafe_allow_html=True)
+        if cal_source_summary:
+            st.markdown(f"<div style='color: #64748b; font-size: 0.78rem; margin-top: 6px;'>📌 출처: {cal_source_summary}</div>", unsafe_allow_html=True)
 
     with col_chk:
         st.markdown(f"<div class='section-header'>💡 {briefing['chk_title']}</div>", unsafe_allow_html=True)
@@ -702,7 +717,7 @@ else:
     reload_tok = st.session_state.get('reload_token', 0)
     us_drivers = load_us_drivers(data.get('date', ''), m_status['is_live'], data, reload_tok)
     briefing = summary_engine.generate_us_briefing(data, is_live=m_status['is_live'], time_str=m_status['time_str'], market_drivers=us_drivers)
-    events = calendar_data.get_upcoming_events('US')
+    events, cal_source_summary = load_upcoming_events('US', reload_tok)
 
     # 타이틀 헤더
     indices = data.get('indices', {})
@@ -888,6 +903,7 @@ else:
         st.markdown("<div style='color: #94a3b8; font-size: 0.88rem; margin-bottom: 12px;'>FOMC, 핵심 물가/고용 지표, 어닝 시즌 등 글로벌 주요 촉매 캘린더입니다.</div>", unsafe_allow_html=True)
         
         for ev in events:
+            src_badge = f" <span style='color: #64748b; font-size: 0.78rem;'>[{ev['source']}]</span>" if ev.get('source') else ""
             st.markdown(f"""
             <div class='event-card'>
                 <div>
@@ -895,11 +911,13 @@ else:
                         {ev['title']}
                         <span class='{"badge-high" if ev["impact"] == "High" else "badge-med"}'>{ev['impact']}</span>
                     </div>
-                    <div class='event-desc'>🗓️ {ev['date']} &nbsp;|&nbsp; {ev['desc']}</div>
+                    <div class='event-desc'>🗓️ {ev['date']}{src_badge} &nbsp;|&nbsp; {ev['desc']}</div>
                 </div>
                 <div class='event-dday {ev["color_cls"]}'>{ev['dday']}</div>
             </div>
             """, unsafe_allow_html=True)
+        if cal_source_summary:
+            st.markdown(f"<div style='color: #64748b; font-size: 0.78rem; margin-top: 6px;'>📌 출처: {cal_source_summary}</div>", unsafe_allow_html=True)
 
     with col_chk:
         st.markdown(f"<div class='section-header'>💡 {briefing['chk_title']}</div>", unsafe_allow_html=True)
