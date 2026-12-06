@@ -177,11 +177,11 @@ def generate_krx_briefing(krx_data, is_live=False, time_str="", market_drivers=N
 
 def generate_us_briefing(us_data, is_live=False, time_str="", market_drivers=None):
     """
-    미국 시장(US) 요약 생성
+    미국 시장(US) 요약 생성 (11개 섹터 강약 및 거시 매크로 반영)
     """
     indices = us_data.get('indices', {})
     macro = us_data.get('macro', {})
-    m7 = us_data.get('m7_stocks', [])
+    sectors = us_data.get('sectors', [])
 
     sp500 = indices.get('^GSPC', {'price': 0.0, 'change': 0.0, 'ratio': 0.0})
     nasdaq = indices.get('^IXIC', {'price': 0.0, 'change': 0.0, 'ratio': 0.0})
@@ -204,7 +204,7 @@ def generate_us_briefing(us_data, is_live=False, time_str="", market_drivers=Non
     action_verb = "등락을 보이고 있습니다" if is_live else "마감했습니다"
 
     if nasdaq_ratio >= 1.0:
-        us_tone = f"빅테크 중심의 강력한 매수세 유입으로 기술주 랠리 {state_suffix}"
+        us_tone = f"기술·성장주 중심의 강력한 매수세 유입으로 강세장 {state_suffix}"
     elif nasdaq_ratio > 0:
         us_tone = f"완만한 상승 탄력을 유지하며 안도 장세 {state_suffix}"
     elif nasdaq_ratio > -0.7:
@@ -212,23 +212,36 @@ def generate_us_briefing(us_data, is_live=False, time_str="", market_drivers=Non
     elif nasdaq_ratio > -1.5:
         us_tone = f"국채 금리 부담 및 고점 부담 속 차익 매물 출회 {state_suffix}"
     else:
-        us_tone = f"경기 침체 및 밸류에이션 부담이 부각되며 급락 {state_suffix}"
+        us_tone = f"경기·밸류에이션 부담이 부각되며 약세 {state_suffix}"
 
-    m7_up = [s['name'].split(' ')[0] for s in m7 if s.get('ratio', 0) > 0]
-    m7_down = [s['name'].split(' ')[0] for s in m7 if s.get('ratio', 0) < 0]
-    m7_summary = ""
-    if m7_up and m7_down:
-        m7_summary = f"M7 메가캡 종목군에서는 {', '.join(m7_up[:2])}가 선방한 반면, {', '.join(m7_down[:2])}는 조정을 받으며 혼조 양상"
-    elif m7_up:
-        m7_summary = f"M7 종목군 전반에서 {', '.join(m7_up[:3])} 등을 중심으로 매수세 유입"
-    elif m7_down:
-        m7_summary = f"{', '.join(m7_down[:3])} 등 주요 빅테크 종목들이 일제히 약세를 보이며 지수 하방 압력"
+    # 11개 섹터 강약 요약 생성 (등락률 내림차순 정렬 가정)
+    sectors_sorted = sorted(sectors, key=lambda s: s.get('ratio', 0.0), reverse=True)
+    sec_up = [s for s in sectors_sorted if s.get('ratio', 0.0) > 0]
+    sec_down = [s for s in reversed(sectors_sorted) if s.get('ratio', 0.0) < 0]
+
+    def _fmt_sec(s):
+        return f"{s.get('sector', s.get('ticker', ''))}({s.get('ratio', 0.0):+.2f}%)"
+
+    sector_summary = ""
+    if sec_up and sec_down:
+        up_str = ", ".join(_fmt_sec(s) for s in sec_up[:2])
+        down_str = ", ".join(_fmt_sec(s) for s in sec_down[:2])
+        sector_summary = (
+            f"11개 섹터 중 {len(sec_up)}개 상승·{len(sec_down)}개 하락으로 차별화 "
+            f"(강세: {up_str} / 약세: {down_str})"
+        )
+    elif sec_up:
+        up_str = ", ".join(_fmt_sec(s) for s in sec_up[:3])
+        sector_summary = f"전 섹터(11개 중 {len(sec_up)}개)에 걸쳐 매수세가 확산되며 {up_str} 등이 상승 주도"
+    elif sec_down:
+        down_str = ", ".join(_fmt_sec(s) for s in sec_down[:3])
+        sector_summary = f"전반적인 위험 회피 심리 속에 {down_str} 등을 중심으로 전 섹터 약세"
 
     sox_comment = f" / 필라델피아 반도체 {sox.get('price', 0):,.2f}pt({sox_ratio:+.2f}%)" if sox.get('price', 0) > 0 else ""
 
     bullets = [
         f"**지수 동향**: 뉴욕 증시는 {us_tone} (S&P500 {sp500.get('price'):,.2f}, {sp_ratio:+.2f}% / 나스닥 {nasdaq.get('price'):,.2f}, {nasdaq_ratio:+.2f}%{sox_comment}).",
-        f"**빅테크(M7) 흐름**: {m7_summary if m7_summary else 'AI 반도체 및 빅테크 종목 간 실적 기대감과 차익 실현 욕구가 교차'}.",
+        f"**섹터 강약**: {sector_summary if sector_summary else '성장주와 방어주 섹터 간 자금 순환매 및 차별화 장세 전개'}.",
         f"**매크로 & 채권**: 미 국채 10년물 금리는 {tnx.get('price', 0):.2f}%({tnx.get('change', 0):+.2f}%p), VIX 변동성 지수는 {vix.get('price', 0):.2f}pt 수준 기록."
     ]
 
@@ -242,16 +255,22 @@ def generate_us_briefing(us_data, is_live=False, time_str="", market_drivers=Non
 미 국채 10년물 금리가 {tnx.get('price', 0):.2f}%선에서 등락하며 연준의 통화정책 경로를 가늠하고 있습니다. 
 달러 인덱스(DXY)는 {dxy.get('price', 0):.2f}pt, WTI 원유는 배럴당 ${oil.get('price', 0):.2f}에 거래되었으며, 안전자산인 금 선물은 온스당 ${gold.get('price', 0):,.2f}, 가상자산 대장주인 비트코인은 ${btc.get('price', 0):,.2f}선에서 거래되었습니다. 시장 변동성 지표인 VIX는 {vix.get('price', 0):.2f}pt를 기록했습니다.
 
-**[빅테크(M7) 및 주도 섹터 인사이트]**
-{m7_summary if m7_summary else '엔비디아를 비롯한 반도체 및 AI 하드웨어 밸류체인과 소프트웨어 기업 간의 차별화'} 양상이 이어졌습니다. 
-투자자들은 단순한 테마성 기대감을 넘어 실질적인 어닝 서프라이즈와 잉여현금흐름을 창출하는 우량주 중심의 압축 포트폴리오 전략을 선호하고 있습니다.
+**[섹터별 강약 및 순환매 인사이트]**
+{sector_summary if sector_summary else '11개 S&P 500 섹터 전반에서 실적 모멘텀과 금리 민감도에 따른 차별화'} 흐름이 나타났습니다. 
+투자자들은 단일 테마 쏠림보다 금리·경기 민감도와 이익 가시성을 고려한 섹터 로테이션 및 분산 포트폴리오 전략으로 대응하고 있습니다.
 """.strip()
+
+    lead_sec_chk = (
+        f"상위 강세 섹터({_fmt_sec(sec_up[0])})로의 자금 유입 지속 여부 및 약세 섹터({_fmt_sec(sec_down[0])}) 반발 매수 확인"
+        if (sec_up and sec_down)
+        else f"필라델피아 반도체 지수({sox.get('price', 0):,.2f}pt) 및 주도 섹터 지지선 테스트"
+    )
 
     chk_title = "오후 장 및 마감 관전 포인트" if is_live else "다음 거래일 핵심 체크포인트"
     checkpoints = [
-        f"미 연준 주요 인사들의 발언 및 다가오는 인플레이션/고용 지표 발표 영향 점검",
+        "미 연준 주요 인사들의 발언 및 다가오는 인플레이션/고용 지표 발표 영향 점검",
         f"10년물 국채 금리({tnx.get('price', 0):.2f}%)의 추가 하향 안정 여부와 성장주 밸류에이션 탄력성",
-        f"필라델피아 반도체 지수({sox.get('price', 0):,.2f}pt) 및 엔비디아/애플 등 핵심 대형주 지지선 테스트"
+        lead_sec_chk
     ]
 
     drivers_text = ""
@@ -263,9 +282,16 @@ def generate_us_briefing(us_data, is_live=False, time_str="", market_drivers=Non
         if articles:
             drivers_text += "[대표 기사 (Yahoo Finance)]\n"
             for a in articles:
-                time_str = f" ({a.get('time')})" if a.get('time') else ""
-                drivers_text += f"- [{a.get('press', 'Yahoo Finance')}] {a.get('title', '')}{time_str}\n"
+                t_str = f" ({a.get('time')})" if a.get('time') else ""
+                drivers_text += f"- [{a.get('press', 'Yahoo Finance')}] {a.get('title', '')}{t_str}\n"
         drivers_text += "\n"
+
+    sectors_text = ""
+    if sectors_sorted:
+        sectors_text = "■ 섹터별 1일 등락률 (Sector Performances)\n"
+        for s in sectors_sorted:
+            sectors_text += f"- {s.get('sector')} ({s.get('ticker')}): {s.get('ratio', 0.0):+.2f}%\n"
+        sectors_text += "\n"
 
     report_type_us = "실시간 장중 브리핑" if is_live else "마감 데일리 브리핑"
     full_report_text = f"""[미국 증시(US) {report_type_us}]
@@ -278,7 +304,7 @@ def generate_us_briefing(us_data, is_live=False, time_str="", market_drivers=Non
 - 다우존스(Dow): {dow.get('price'):,.2f}pt ({dow.get('ratio', 0):+.2f}%)
 - 러셀 2000: {rut.get('price'):,.2f}pt ({rut.get('ratio', 0):+.2f}%)
 
-■ 주요 거시 매크로 지표 (7대 지표)
+{sectors_text}■ 주요 거시 매크로 지표 (7대 지표)
 - 필라델피아 반도체(SOX): {sox.get('price', 0):,.2f}pt
 - 미 국채 10년물 금리: {tnx.get('price', 0):.2f}%
 - 달러 인덱스(DXY): {dxy.get('price', 0):.2f}pt

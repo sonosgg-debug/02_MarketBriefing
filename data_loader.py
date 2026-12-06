@@ -864,82 +864,103 @@ def get_krx_summary():
 
 
 
-def fetch_us_m7_stocks(m7_symbols, all_data=None, target_date=""):
+US_SECTOR_ETFS = [
+    ('XLK', 'Technology', '기술'),
+    ('XLF', 'Financial', '금융'),
+    ('XLV', 'Healthcare', '헬스케어'),
+    ('XLE', 'Energy', '에너지'),
+    ('XLI', 'Industrials', '산업재'),
+    ('XLY', 'Consumer Cyclical', '임의소비재'),
+    ('XLP', 'Consumer Defensive', '필수소비재'),
+    ('XLU', 'Utilities', '유틸리티'),
+    ('XLB', 'Basic Materials', '소재'),
+    ('XLRE', 'Real Estate', '부동산'),
+    ('XLC', 'Communication Services', '커뮤니케이션'),
+]
+
+
+def fetch_us_sector_performances(all_data=None):
     """
-    미국 M7 빅테크 메가캡 주식 실시간/마감 데이터 수집 (다중 안전망 적용)
-    - yfinance historical chart bar가 마감 직후 또는 주말에 NaN으로 누락되는 문제 원천 방지
-    - 1차: Naver 해외증시 REST API (실시간 초고속, 마감 확정치 100% 보장)
-    - 2차: yfinance fast_info (lastPrice, regularMarketPreviousClose)
-    - 3차: yfinance historical chart series (all_data)
+    미국 증시 11개 GICS 섹터 1일 등락률 수집 (Select Sector SPDR ETF 기반, 3중 안전망)
+    - 1차: Naver 해외 ETF REST API 병렬 조회 (실시간/마감 확정치 고속 확보)
+    - 2차: yfinance fast_info (Naver 미지원 티커 XLRE 및 누락분 즉시 보완)
+    - 3차: yfinance 일괄 시계열(all_data) 최종 폴백
+    반환: 등락률 내림차순 정렬된 리스트
     """
-    m7_name_map = {
-        'NVDA': '엔비디아 (NVIDIA)',
-        'AAPL': '애플 (Apple)',
-        'MSFT': '마이크로소프트 (MSFT)',
-        'AMZN': '아마존 (Amazon)',
-        'GOOGL': '알파벳 (Google)',
-        'META': '메타 (Meta)',
-        'TSLA': '테슬라 (Tesla)'
-    }
-    
-    # 1차: Naver 해외주식 API (NASDAQ .O)
+    from concurrent.futures import ThreadPoolExecutor
+
+    sector_meta = {sym: (en, kr) for sym, en, kr in US_SECTOR_ETFS}
+    symbols = [sym for sym, _, _ in US_SECTOR_ETFS]
+    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+
+    def _fetch_naver_one(sym):
+        try:
+            r = requests.get(f"https://api.stock.naver.com/stock/{sym}/basic", headers=headers, timeout=2.5)
+            if r.status_code == 200:
+                item = r.json()
+                cp = clean_float(item.get('closePrice'))
+                diff = clean_float(item.get('compareToPreviousClosePrice'))
+                ratio = clean_float(item.get('fluctuationsRatio'))
+                if cp > 0:
+                    en, kr = sector_meta[sym]
+                    return sym, {
+                        'sector': en,
+                        'sector_kr': kr,
+                        'ticker': sym,
+                        'price': round(cp, 2),
+                        'change': round(diff, 2),
+                        'ratio': round(ratio, 2)
+                    }
+        except Exception:
+            pass
+        return sym, None
+
+    # 1차: Naver 해외 ETF API 병렬 조회
     naver_items = {}
     try:
-        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
-        for sym in m7_symbols:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            for sym, res in ex.map(_fetch_naver_one, symbols):
+                if res is not None:
+                    naver_items[sym] = res
+    except Exception as e:
+        print(f"Naver Sector ETF fetch failed: {e}")
+
+    # 2차: yfinance fast_info (누락분 보완 - 예: XLRE 등)
+    yf_items = {}
+    missing_syms = [s for s in symbols if s not in naver_items]
+    if missing_syms:
+        def _fetch_yf_one(sym):
             try:
-                r = requests.get(f"https://api.stock.naver.com/stock/{sym}.O/basic", headers=headers, timeout=2.5)
-                if r.status_code == 200:
-                    item = r.json()
-                    cp = clean_float(item.get('closePrice'))
-                    diff = clean_float(item.get('compareToPreviousClosePrice'))
-                    ratio = clean_float(item.get('fluctuationsRatio'))
-                    if cp > 0:
-                        naver_items[sym] = {
-                            'name': m7_name_map.get(sym, sym),
-                            'ticker': sym,
-                            'price': round(cp, 2),
-                            'change': round(diff, 2),
-                            'ratio': round(ratio, 2)
-                        }
+                fi = yf.Ticker(sym).fast_info
+                lp = clean_float(getattr(fi, 'last_price', None) or fi.get('lastPrice'))
+                rpc = clean_float(fi.get('regularMarketPreviousClose') or getattr(fi, 'previous_close', None))
+                if lp > 0 and rpc > 0:
+                    chg = lp - rpc
+                    ratio = (chg / rpc) * 100
+                    en, kr = sector_meta[sym]
+                    return sym, {
+                        'sector': en,
+                        'sector_kr': kr,
+                        'ticker': sym,
+                        'price': round(lp, 2),
+                        'change': round(chg, 2),
+                        'ratio': round(ratio, 2)
+                    }
             except Exception:
                 pass
-    except Exception as e:
-        print(f"Naver M7 fetch failed: {e}")
+            return sym, None
 
-    if len(naver_items) == len(m7_symbols):
-        return [naver_items[s] for s in m7_symbols]
-
-    # 2차: yfinance fast_info (Naver 누락분 또는 전체 대체)
-    yf_items = {}
-    missing_syms = [s for s in m7_symbols if s not in naver_items]
-    if missing_syms:
         try:
-            yf_tickers = yf.Tickers(' '.join(missing_syms))
-            for sym in missing_syms:
-                try:
-                    t = yf_tickers.tickers.get(sym) or yf.Ticker(sym)
-                    fi = t.fast_info
-                    lp = clean_float(getattr(fi, 'last_price', None) or fi.get('lastPrice'))
-                    rpc = clean_float(fi.get('regularMarketPreviousClose') or getattr(fi, 'previous_close', None))
-                    if lp > 0 and rpc > 0:
-                        chg = lp - rpc
-                        ratio = (chg / rpc) * 100
-                        yf_items[sym] = {
-                            'name': m7_name_map.get(sym, sym),
-                            'ticker': sym,
-                            'price': round(lp, 2),
-                            'change': round(chg, 2),
-                            'ratio': round(ratio, 2)
-                        }
-                except Exception:
-                    pass
+            with ThreadPoolExecutor(max_workers=min(6, len(missing_syms))) as ex:
+                for sym, res in ex.map(_fetch_yf_one, missing_syms):
+                    if res is not None:
+                        yf_items[sym] = res
         except Exception as e:
-            print(f"yfinance fast_info M7 fetch failed: {e}")
+            print(f"yfinance fast_info Sector ETF fetch failed: {e}")
 
-    # 3차: all_data historical series (최종 대체)
+    # 3차: all_data historical series (최종 폴백)
     final_list = []
-    for sym in m7_symbols:
+    for sym in symbols:
         if sym in naver_items:
             final_list.append(naver_items[sym])
         elif sym in yf_items:
@@ -947,18 +968,23 @@ def fetch_us_m7_stocks(m7_symbols, all_data=None, target_date=""):
         elif all_data is not None and sym in all_data.columns:
             series = all_data[sym].dropna()
             if len(series) >= 2:
-                curr = series.iloc[-1]
-                prev = series.iloc[-2]
-                change = curr - prev
-                ratio = (change / prev) * 100
-                final_list.append({
-                    'name': m7_name_map.get(sym, sym),
-                    'ticker': sym,
-                    'price': round(curr, 2),
-                    'change': round(change, 2),
-                    'ratio': round(ratio, 2)
-                })
+                curr = float(series.iloc[-1])
+                prev = float(series.iloc[-2])
+                if prev > 0:
+                    change = curr - prev
+                    ratio = (change / prev) * 100
+                    en, kr = sector_meta[sym]
+                    final_list.append({
+                        'sector': en,
+                        'sector_kr': kr,
+                        'ticker': sym,
+                        'price': round(curr, 2),
+                        'change': round(change, 2),
+                        'ratio': round(ratio, 2)
+                    })
 
+    # 1일 등락률 내림차순 정렬 (Finviz 1 DAY PERFORMANCE 기준)
+    final_list.sort(key=lambda x: x['ratio'], reverse=True)
     return final_list
 
 
@@ -979,6 +1005,7 @@ def get_us_summary():
         'date': trading_date,
         'indices': {},
         'macro': {},
+        'sectors': [],
         'm7_stocks': [],
         'history': pd.DataFrame()
     }
@@ -987,10 +1014,10 @@ def get_us_summary():
     # ^GSPC: S&P500, ^IXIC: 나스닥, ^SOX: 필라델피아 반도체, ^DJI: 다우존스, ^RUT: 러셀2000
     # ^VIX: 공포지수, ^TNX: 10년물 금리, CL=F: WTI유가, DX-Y.NYB: 달러인덱스, GC=F: 금선물, BTC-USD: 비트코인
     tickers = ['^GSPC', '^IXIC', '^SOX', '^DJI', '^RUT', '^VIX', '^TNX', 'CL=F', 'DX-Y.NYB', 'GC=F', 'BTC-USD']
-    m7_symbols = ['NVDA', 'AAPL', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA']
+    sector_symbols = [sym for sym, _, _ in US_SECTOR_ETFS]
 
     try:
-        all_data = yf.download(tickers + m7_symbols, period='5d', progress=False, timeout=10)['Close']
+        all_data = yf.download(tickers + sector_symbols, period='5d', progress=False, timeout=10)['Close']
         
         # 지수 파싱
         name_map = {
@@ -1014,7 +1041,7 @@ def get_us_summary():
                     'ratio': round(ratio, 2)
                 }
 
-        # 매크로 지표 파싱 (M7 7개 종목과의 시각적 대칭을 맞춘 7대 거시 매크로 지표)
+        # 매크로 지표 파싱 (7대 거시 매크로 지표)
         macro_map = {
             '^SOX': '필라델피아 반도체 (SOX)',
             '^TNX': '미 국채 10년물 금리',
@@ -1045,8 +1072,8 @@ def get_us_summary():
                     'unit': unit
                 }
 
-        # M7 종목 파싱 (초고신뢰 다중 실시간 소스 전면 적용)
-        result['m7_stocks'] = fetch_us_m7_stocks(m7_symbols, all_data=all_data, target_date=trading_date)
+        # 11개 섹터별 등락률 파싱 (Select Sector SPDR ETF 3중 안전망)
+        result['sectors'] = fetch_us_sector_performances(all_data=all_data)
 
         # S&P 500 과거 차트용
         if '^GSPC' in all_data.columns:
@@ -1057,8 +1084,8 @@ def get_us_summary():
 
     except Exception as e:
         print(f"Error fetching US summary: {e}")
-        if not result['m7_stocks']:
-            result['m7_stocks'] = fetch_us_m7_stocks(m7_symbols, target_date=trading_date)
+        if not result['sectors']:
+            result['sectors'] = fetch_us_sector_performances()
 
     return result
 

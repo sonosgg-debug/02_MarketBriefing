@@ -115,6 +115,121 @@ def load_upcoming_events(market: str, reload_token: int = 0):
         return [], ""
 
 
+def _get_sector_bar_color(ratio: float) -> str:
+    """Finviz 1 DAY PERFORMANCE 스타일: 등락 방향 및 크기에 따른 초록/빨강 명도 보간"""
+    mag = abs(ratio)
+    if mag < 0.08:
+        return "#4B5563"  # 보합권 중립 슬레이트
+
+    t = min(mag / 1.6, 1.0)
+    if ratio > 0:
+        # 짙은 회녹색(#2D6A4F) -> 선명한 Finviz 에메랄드 그린(#30CC5A)
+        r = int(45 + (48 - 45) * t)
+        g = int(106 + (204 - 106) * t)
+        b = int(79 + (90 - 79) * t)
+    else:
+        # 짙은 적갈색(#72434A) -> 선명한 Finviz 레드(#F63538)
+        r = int(114 + (246 - 114) * t)
+        g = int(67 + (53 - 67) * t)
+        b = int(74 + (56 - 74) * t)
+    return f"rgb({r},{g},{b})"
+
+
+def build_us_sector_performance_chart(sectors: list) -> go.Figure:
+    """
+    Finviz '1 DAY PERFORMANCE' 양식의 미국 11개 섹터 1일 등락률 가로 막대 그래프 생성
+    - 내림차순 정렬 (상단: 최고 상승 섹터 -> 하단: 최대 하락 섹터)
+    - X축은 0%에서 오른쪽으로 절대값(|등락률|) 길이로 표시
+    """
+    import math
+
+    ordered = list(reversed(sorted(sectors, key=lambda x: x.get('ratio', 0.0), reverse=True)))
+    labels = [s.get('sector', s.get('ticker', '')) for s in ordered]
+    abs_vals = [abs(s.get('ratio', 0.0)) for s in ordered]
+    bar_colors = [_get_sector_bar_color(s.get('ratio', 0.0)) for s in ordered]
+    text_labels = [f" <b>{s.get('ratio', 0.0):+.2f}%</b>" for s in ordered]
+    customdata = [
+        [s.get('ticker', ''), s.get('ratio', 0.0), s.get('price', 0.0), s.get('change', 0.0)]
+        for s in ordered
+    ]
+
+    max_abs = max(abs_vals) if abs_vals else 1.0
+    dtick = 0.5 if max_abs <= 4.0 else (1.0 if max_abs <= 8.0 else 2.0)
+    # 막대 우측 텍스트 라벨이 잘리지 않도록 충분한 우측 여백 확보
+    x_upper = max(math.ceil((max_abs + dtick * 0.9) / dtick) * dtick, dtick * 2)
+
+    fig = go.Figure(
+        go.Bar(
+            x=abs_vals,
+            y=labels,
+            orientation='h',
+            marker=dict(
+                color=bar_colors,
+                cornerradius=5,
+                line=dict(width=0)
+            ),
+            text=text_labels,
+            textposition='outside',
+            cliponaxis=False,
+            textfont=dict(color='#E2E8F0', size=12),
+            customdata=customdata,
+            hovertemplate=(
+                "<b>%{y}</b> (%{customdata[0]})<br>"
+                "1일 등락률: <b>%{customdata[1]:+.2f}%</b><br>"
+                "ETF 가격: $%{customdata[2]:,.2f} (%{customdata[3]:+.2f})"
+                "<extra></extra>"
+            )
+        )
+    )
+
+    fig.update_layout(
+        title=dict(
+            text="<b>1 DAY PERFORMANCE</b>",
+            x=0.02,
+            y=0.96,
+            xanchor='left',
+            font=dict(size=14, color='#CBD5E1')
+        ),
+        paper_bgcolor=STANDARD_CHART_THEME['paper_bgcolor'],
+        plot_bgcolor='#161E2E',
+        height=370,
+        margin=dict(l=12, r=28, t=42, b=34),
+        bargap=0.14,
+        showlegend=False,
+        xaxis=dict(
+            range=[0, x_upper],
+            dtick=dtick,
+            ticksuffix="%",
+            tickfont=dict(color='#94A3B8', size=11),
+            showgrid=True,
+            gridcolor='rgba(148, 163, 184, 0.20)',
+            griddash='dot',
+            zeroline=True,
+            zerolinecolor='rgba(148, 163, 184, 0.35)',
+            zerolinewidth=1,
+            showline=True,
+            mirror=True,
+            linecolor='rgba(148, 163, 184, 0.22)',
+            fixedrange=True
+        ),
+        yaxis=dict(
+            tickfont=dict(color='#CBD5E1', size=12),
+            showgrid=False,
+            showline=True,
+            mirror=True,
+            linecolor='rgba(148, 163, 184, 0.22)',
+            fixedrange=True,
+            automargin=True
+        ),
+        hoverlabel=dict(
+            bgcolor=STANDARD_CHART_THEME['hover_bg'],
+            bordercolor=STANDARD_CHART_THEME['hover_border'],
+            font=dict(color='#F8FAFC', size=12)
+        )
+    )
+    return fig
+
+
 def render_market_drivers_section(drivers: dict, source_name: str, target_date: str = ""):
     """
     오늘의 시장을 움직인 핵심 동인 (Market Drivers) UI 섹션 렌더링
@@ -735,7 +850,7 @@ else:
 
     st.markdown(
         f"<div class='main-title'>🇺🇸 미국 증시 (US) {m_status['title_suffix']}</div>\n"
-        f"<div style='text-align: center; color: #94a3b8; font-size: 0.92rem; margin-bottom: 8px;'>📅 <b>기준 일시:</b> {m_status['time_str']} | 지수, 빅테크, 글로벌 매크로 브리핑</div>\n"
+        f"<div style='text-align: center; color: #94a3b8; font-size: 0.92rem; margin-bottom: 8px;'>📅 <b>기준 일시:</b> {m_status['time_str']} | 지수, 섹터, 글로벌 매크로 브리핑</div>\n"
         f"<div style='text-align: right; margin-bottom: 14px;'>{badge_html}</div>",
         unsafe_allow_html=True
     )
@@ -843,31 +958,28 @@ else:
         st.markdown(f"<div class='summary-bullet'>• {b_formatted}</div>", unsafe_allow_html=True)
 
     # 상세 마켓 브리핑
-    with st.expander("📖 **상세 마켓 브리핑 보기 (3대 지수·매크로·M7 동향 심층 분석)**", expanded=False):
+    with st.expander("📖 **상세 마켓 브리핑 보기 (3대 지수·매크로·섹터 동향 심층 분석)**", expanded=False):
         st.markdown(escape_markdown(briefing['detailed_brief']))
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    # 3. M7 종목 & 매크로 지표 2열 배치
-    col_m7, col_macro = st.columns([1, 1])
+    # 3. 섹터별 등락 (Sector Performances) & 매크로 지표 2열 배치
+    col_sector, col_macro = st.columns([1.15, 1])
 
-    with col_m7:
-        st.markdown("<div class='section-header'>🚀 M7 (빅테크 메가캡) 등락 현황</div>", unsafe_allow_html=True)
-        m7_list = data.get('m7_stocks', [])
-        if m7_list:
-            m7_data = []
-            for st_item in m7_list:
-                m7_data.append({
-                    "종목명": st_item.get('name'),
-                    "티커": st_item.get('ticker'),
-                    "현재가($)": f"${st_item.get('price', 0):,.2f}",
-                    "변동 폭": f"{st_item.get('change', 0):+,.2f}",
-                    "등락률": f"{st_item.get('ratio', 0):+.2f}%"
-                })
-            df_m7 = pd.DataFrame(m7_data)
-            st.dataframe(df_m7, use_container_width=True, hide_index=True)
+    with col_sector:
+        st.markdown("<div class='section-header'>📊 섹터별 등락 (Sector Performances)</div>", unsafe_allow_html=True)
+        sector_list = data.get('sectors', [])
+        if sector_list:
+            fig_sector = build_us_sector_performance_chart(sector_list)
+            st.plotly_chart(fig_sector, use_container_width=True, config={'displayModeBar': False})
+            st.markdown(
+                "<div style='color: #64748b; font-size: 0.78rem; margin-top: -8px;'>"
+                "📌 S&P 500 11개 GICS 섹터 대표 ETF (Select Sector SPDR) 1일 등락률 기준"
+                "</div>",
+                unsafe_allow_html=True
+            )
         else:
-            st.info("M7 종목 데이터를 집계 중입니다.")
+            st.info("미국 11개 섹터 데이터를 집계 중입니다.")
 
     with col_macro:
         st.markdown("<div class='section-header'>🌐 글로벌 거시 매크로 지표</div>", unsafe_allow_html=True)
